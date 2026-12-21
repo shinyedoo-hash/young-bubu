@@ -343,6 +343,21 @@
   .flowpick select{background:var(--bg2);border:1px solid var(--line);border-radius:8px;color:var(--ink);font-family:var(--num);font-size:.82rem;padding:5px 8px;outline:none;cursor:pointer}
   .flowpick select:focus{border-color:var(--ink2)}
   .flowsum b{font-family:var(--num);font-feature-settings:"tnum";font-weight:700}
+  /* 매매 기록: 매수 빨강 · 매도 파랑 (국내 증권사 앱 관례) */
+  .side-buy{color:var(--red)!important}
+  .side-sell{color:var(--blue)!important}
+  #tradeBody select.sidesel{width:78px;font-weight:700;border-radius:8px}
+  #tradeBody select.side-buy{background-color:color-mix(in srgb,var(--red) 16%,transparent)}
+  #tradeBody select.side-sell{background-color:color-mix(in srgb,var(--blue) 16%,transparent)}
+  #tradeBody select option{background:var(--panel);color:var(--ink)}
+  #tradeBody input[type=date]{width:138px;color-scheme:dark}
+  body.light #tradeBody input[type=date]{color-scheme:light}
+  #tradePanel table{min-width:700px}
+  #tradeBody td:nth-child(3){min-width:150px;white-space:nowrap}
+  #sellDash td.mono{white-space:nowrap}
+  @media(max-width:640px){#sellDash th,#sellDash td{padding-left:5px;padding-right:5px;font-size:.78rem}}
+  #tradeSeg button.on[data-v=buy]{color:var(--red)}
+  #tradeSeg button.on[data-v=sell]{color:var(--blue)}
 </style>
 </head>
 <body>
@@ -382,6 +397,7 @@
     <div class="ph"><div><h1>대시보드</h1><p>부부 합산 자산 현황</p></div><div class="when">이번 달 <b id="curMonth"></b><span class="per" id="curPeriod"></span></div></div>
     <div class="cards" id="sumCards"></div>
     <div class="alertbar" id="driftBar" hidden></div>
+    <div class="panel" id="sellDash" style="display:none"></div>
     <div class="panel">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px">
         <div><h3>월별 자산 추이</h3><div class="legendrow" style="margin-bottom:10px"><span><i style="background:var(--principal)"></i>원금</span><span><i style="background:var(--accent)"></i>번 돈</span><span><i style="background:var(--red)"></i>손실</span><span style="color:var(--muted)">· 막대 위 숫자 = 총자산 / 번 돈</span></div></div>
@@ -470,6 +486,10 @@
     <div class="panel" style="padding:18px 20px"><div class="tablewrap">
       <table id="holdTable"><thead><tr><th onclick="setSort('name')" style="cursor:pointer" id="hSname">종목</th><th onclick="setSort('who')" style="cursor:pointer" id="hSwho">소유자</th><th onclick="setSort('account')" style="cursor:pointer" id="hSaccount">계좌</th><th onclick="setSort('gubun')" style="cursor:pointer" id="hSgubun">자산종류</th><th onclick="setSort('currency')" style="cursor:pointer" id="hScurrency">통화</th><th class="r" onclick="setSort('buy')" style="cursor:pointer" id="hSbuy">매입금</th><th class="r" onclick="setSort('val')" style="cursor:pointer" id="hSval">평가금</th><th class="c">6개월</th><th class="r" onclick="setSort('gain')" style="cursor:pointer" id="hSgain">평가손익</th><th class="r" onclick="setSort('rate')" style="cursor:pointer" id="hSrate">수익률</th><th class="c"></th></tr></thead><tbody id="holdBody"></tbody><tfoot id="holdFoot"></tfoot></table>
     </div></div>
+    <div class="panel" id="tradePanel" style="padding:18px 20px"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap"><div><h3>매매 기록</h3><div class="desc">자동 종목은 평일 16:10에 채워져요 · 날짜와 매도금액이 다르면 고쳐 주세요 (원 단위)</div></div>
+      <div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap"><div class="seg" id="tradeSeg"><button class="on" data-v="all">전체</button><button data-v="buy">매수</button><button data-v="sell">매도</button></div><button class="btn ghost sm" onclick="tradeAdd()">기록 추가</button></div></div>
+      <div class="flowsum" id="tradeSum" style="margin-bottom:10px"></div>
+      <div class="tablewrap"><table><thead><tr><th>날짜</th><th>구분</th><th>종목</th><th class="r">매입금</th><th class="r">매도금액</th><th class="r">확정손익</th><th class="c"></th></tr></thead><tbody id="tradeBody"></tbody></table></div></div>
   </section>
   <section class="page" id="master">
     <div class="ph"><div><h1>계좌·종목</h1><p>보유내역에서 자동으로 모아 보여줘요 · 계좌를 누르면 그 계좌 보유내역으로 이동</p></div><div class="when">기준 <b id="acctMonth"></b></div></div>
@@ -549,10 +569,17 @@ const mLabel=m=>{const[y,mo]=m.split('-');return y.slice(2)+'.'+(+mo);};
 
 /* ---- state ---- */
 let accounts=[],gubuns=[],cats=[],holdings=[],savings={},logs={},config={start_asset:180000000,rate:7,infl:3,end_year:2056};
+// 매매 기록(trades 테이블). 확정손익 = 매도금액(got) − 판 만큼의 매입금(cost). 테이블이 없으면 빈 목록이라 예전과 똑같이 계산됨
+let trades=[],tradesOk=false,tradeSrc='all';
+const NOALLOC='전세보증금'; // 총자산엔 넣고 비중 계산(목표·경고·새 돈 배분)에선 뺌
+const realTo=m=>trades.filter(t=>t.kind==='sell'&&t.month<=m).reduce((s,t)=>s+t.got-t.cost,0);
+const inAlloc=h=>h.gubun!==NOALLOC,allocG=()=>gubuns.filter(g=>g!==NOALLOC),holdG=()=>gubuns.includes(NOALLOC)?gubuns:[...gubuns,NOALLOC];
+const monthOf=d=>{const[y,m,dd]=d.split('-').map(Number),k=y+'-'+String(m).padStart(2,'0');return dd>=PAYDAY?addMonthStr(k,1):k;}; // 날짜 → 돈터뷰 월
+const esc=t=>(''+(t??'')).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 let loaded=false,viewMonth=nowMonth,extraMonth=null;
 let holdFilter={q:'',src:'all'},holdHide={who:new Set(),account:new Set(),gubun:new Set(),currency:new Set()},holdSort={key:'',dir:1};
 const WHO=['수진','예도'],CUR=['원화','달러'];
-const typeColor={'주식':'var(--c-stock)','채권':'var(--c-bond)','금':'var(--c-gold)','현금':'var(--c-cash)','현금성':'var(--c-cash)','코인':'var(--c-coin)','기타':'var(--muted)'};
+const typeColor={'주식':'var(--c-stock)','채권':'var(--c-bond)','금':'var(--c-gold)','현금':'var(--c-cash)','현금성':'var(--c-cash)','코인':'var(--c-coin)','기타':'var(--muted)','전세보증금':'var(--purple)'};
 const inkOn=h=>{const c=[1,3,5].map(i=>parseInt(h.substr(i,2),16)/255).map(v=>v<=.03928?v/12.92:((v+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2]>.3?'#1c1a17':'#fff';}; // 밝은 칸엔 진한 글자
 const acctLabels=()=>accounts.map(a=>((a.inst||'')+' '+(a.kind||'')).trim());
 
@@ -637,6 +664,7 @@ async function loadAll(){
     sb.from('retire_config').select('*'),
   ]);
   logs={};try{const lg=await sb.from('monthly_log').select('*');(lg.data||[]).forEach(r=>logs[r.month]={income:Number(r.income),expense:Number(r.expense),invested:Number(r.invested),feedback:r.feedback||''});}catch(e){console.error('monthly_log 로드 실패(테이블 확인):',e);}
+  {const t=await sb.from('trades').select('*').order('date').order('id');tradesOk=!t.error;if(t.error)console.error('trades 로드 실패(테이블 확인):',t.error);trades=(t.data||[]).map(toTrade);}
   accounts=a.data||[];gubuns=(g.data||[]).map(x=>x.name);cats=(c.data||[]).map(x=>({name:x.name,gubun:x.gubun,weight:Number(x.weight)}));
   holdings=(h.data||[]).map(x=>({month:x.month,name:x.name,who:x.who,account:x.account,gubun:x.gubun,currency:x.currency,buy:Number(x.buy),val:Number(x.val),source:x.source||'manual',synced_at:x.synced_at||null,code:x.code||null}));
   // 다른 탭이 저장하는 도중에 읽히면 옛 행·새 행이 같이 와서 중복됨 → 완전히 똑같은 행은 하나만 남김
@@ -651,6 +679,58 @@ async function loadAll(){
   if(!accounts.length&&!gubuns.length&&!holdings.length){seedDefault();await saveAll();}
   setSave('saved');
   return dupRemoved;
+}
+/* ---- 매매 기록 저장: 보유내역처럼 전체를 지우고 다시 넣지 않고, 바뀐 한 줄만 저장 ---- */
+const toTrade=x=>({id:x.id,date:x.date,month:monthOf(x.date),kind:x.kind,name:x.name||'',who:x.who||'',account:x.account||'',cost:Number(x.cost)||0,got:Number(x.got)||0,est:!!x.est});
+async function tradeSave(run){
+  if(!tradesOk){notyf.error('매매 기록 표가 아직 없어요. 데이터베이스에 표를 먼저 추가해 주세요.');return false;}
+  setSave('saving');
+  try{const r=await run();if(r.error)throw r.error;if(!r.data||!r.data.length)throw new Error('바뀐 줄이 없음');setSave('saved');return r.data;}
+  catch(e){console.error(e);setSave('error');notyf.error('매매 기록을 저장하지 못했어요. 새로고침한 뒤 다시 해 주세요.');return false;}
+}
+const tradeDraw=()=>{renderAll();renderRetire();};
+window.tradeSet=async(id,k,v)=>{
+  const t=trades.find(x=>x.id===id);if(!t)return;
+  const n={...t};
+  if(k==='date'){if(!v){tradeDraw();return;}n.date=v;}else if(k==='name')n.name=v.trim()||t.name;else if(k==='kind'){n.kind=v;n.est=false;}else n[k]=Math.max(0,Math.round(parseNum(v)));
+  if(k==='got'||k==='ok')n.est=false;if(k==='ok')n.got=t.got;
+  if(n.kind==='buy')n.got=n.cost;
+  const d=await tradeSave(()=>sb.from('trades').update({date:n.date,kind:n.kind,name:n.name,cost:n.cost,got:n.got,est:n.est}).eq('id',id).select());
+  if(d){Object.assign(t,toTrade(d[0]));if(t.month!==viewMonth&&k==='date')notyf.open({type:'info',message:`${mLabel(t.month)} 기록으로 옮겼어요.`});}
+  tradeDraw();
+};
+window.tradeAdd=async()=>{
+  const today=new Date(Date.now()+9*3600e3).toISOString().slice(0,10),date=monthOf(today)===viewMonth?today:viewMonth+'-01';
+  const d=await tradeSave(()=>sb.from('trades').insert({date,kind:tradeSrc==='buy'?'buy':'sell',name:'종목 이름',cost:0,got:0,est:false}).select());
+  if(d){trades.push(toTrade(d[0]));tradeDraw();}
+};
+window.tradeDel=async id=>{
+  const t=trades.find(x=>x.id===id);if(!t||!confirm(`${t.date} ${t.name} ${t.kind==='buy'?'매수':'매도'} 기록을 지울까요?`))return;
+  const d=await tradeSave(()=>sb.from('trades').delete().eq('id',id).select());
+  if(d){trades=trades.filter(x=>x.id!==id);tradeDraw();}
+};
+$$('#tradeSeg button').forEach(b=>b.onclick=()=>{tradeSrc=b.dataset.v;$$('#tradeSeg button').forEach(x=>x.classList.toggle('on',x===b));renderTrades();});
+const estTag=t=>t.est?' <span class="src m">확인 필요</span>':'';
+function renderSellDash(){
+  const sg=v=>(v>=0?'+':'')+won(v),cl=v=>v>=0?'up':'down',L=trades.filter(t=>t.kind==='sell'&&t.month===nowMonth).sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id),C=sumBy(L,'cost'),G=sumBy(L,'got');
+  const box=$('#sellDash');box.style.display=L.length?'':'none';if(!L.length){box.innerHTML='';return;}
+  box.innerHTML=`<h3>이번 달 매도</h3><div class="desc">팔면서 확정된 손익이에요 · 보유내역 맨 아래에서 고칠 수 있어요</div><div class="tablewrap"><table><thead><tr><th>날짜</th><th>종목</th><th class="r">매입금</th><th class="r">매도금액</th><th class="r">확정손익</th></tr></thead><tbody>${L.map(t=>`<tr><td class="mono">${+t.date.slice(5,7)}/${+t.date.slice(8)}</td><td>${esc(t.name)}${estTag(t)}</td><td class="r mono">${won(t.cost)}</td><td class="r mono">${won(t.got)}</td><td class="r mono ${cl(t.got-t.cost)}">${sg(t.got-t.cost)}</td></tr>`).join('')}</tbody><tfoot><tr><td colspan="2">합계</td><td class="r mono">${won(C)}</td><td class="r mono">${won(G)}</td><td class="r mono ${cl(G-C)}">${sg(G-C)}</td></tr></tfoot></table></div>`;
+}
+function renderTrades(){
+  const body=$('#tradeBody'),none=m=>`<tr><td colspan="7"><div class="empty">${m}</div></td></tr>`;
+  if(!tradesOk){$('#tradeSum').innerHTML='';body.innerHTML=none('매매 기록을 불러오지 못했어요. 데이터베이스에 표를 추가하면 여기에 보여요');return;}
+  const sg=v=>(v>=0?'+':'')+won(v),cl=v=>v>=0?'up':'down',num=v=>HIDE?MASK:v.toLocaleString(),ro=HIDE?'readonly':'',dash='<span style="color:var(--muted)">—</span>';
+  const L=trades.filter(t=>t.month===viewMonth&&(tradeSrc==='all'||t.kind===tradeSrc)).sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
+  body.innerHTML=L.map(t=>{const buy=t.kind==='buy',g=t.got-t.cost;return `<tr>
+    <td><input type="date" class="mono" value="${t.date}" onchange="tradeSet(${t.id},'date',this.value)"></td>
+    <td><select class="sidesel ${buy?'side-buy':'side-sell'}" aria-label="매수 매도" onchange="tradeSet(${t.id},'kind',this.value)"><option value="buy" ${buy?'selected':''}>매수</option><option value="sell" ${buy?'':'selected'}>매도</option></select></td>
+    <td><input value="${esc(t.name)}" onchange="tradeSet(${t.id},'name',this.value)">${t.account?`<div style="font-size:.72rem;color:var(--muted);padding-left:8px">${esc(t.who)} · ${esc(t.account)}</div>`:''}</td>
+    <td class="r"><input class="mono" inputmode="numeric" value="${num(t.cost)}" ${ro} onchange="tradeSet(${t.id},'cost',this.value)"></td>
+    <td class="r">${buy?dash:`<input class="mono" inputmode="numeric" value="${num(t.got)}" ${ro} onchange="tradeSet(${t.id},'got',this.value)">${t.est?`<div style="margin-top:4px;white-space:nowrap">${estTag(t)} <button class="btn ghost sm" style="padding:3px 9px" onclick="tradeSet(${t.id},'ok')">맞아요</button></div>`:''}`}</td>
+    <td class="r mono ${buy?'':cl(g)}" style="white-space:nowrap">${buy?dash:sg(g)}</td>
+    <td class="c"><span style="color:var(--muted);cursor:pointer" title="삭제" onclick="tradeDel(${t.id})">✕</span></td></tr>`;}).join('')||none('이 달 매매 기록이 없어요');
+  const S=L.filter(t=>t.kind==='sell'),B=L.filter(t=>t.kind==='buy'),r=sumBy(S,'got')-sumBy(S,'cost');
+  $('#tradeSum').innerHTML=L.length?`<span>매수 <b class="side-buy">${won(sumBy(B,'cost'))}</b></span><span>매도 <b class="side-sell">${won(sumBy(S,'got'))}</b></span><span>확정손익 <b class="${cl(r)}">${sg(r)}</b></span>`:'';
 }
 function seedDefault(){
   gubuns=['주식','채권','금','현금'];
@@ -669,21 +749,21 @@ $$('.nav button').forEach(b=>b.onclick=()=>{$$('.nav button').forEach(x=>x.class
 
 /* ---- monthly from holdings ---- */
 function months(){return[...new Set(holdings.map(h=>h.month))].sort();}
-function buildMonthly(){const M=months();return M.map(m=>{let buy=0,val=0;holdings.forEach(h=>{if(h.month===m){buy+=h.buy;val+=h.val;}});return{m,buy,val};});}
+function buildMonthly(){const M=months();return M.map(m=>{let buy=0,val=0;holdings.forEach(h=>{if(h.month===m){buy+=h.buy;val+=h.val;}});return{m,buy:buy-realTo(m),val};});} // 원금 = 매입금 − 확정손익 (안 빼면 손해 보고 판 돈이 '뺀 돈'으로 잡힘)
 
 function renderCards(){
   const cur=holdings.filter(h=>h.month===nowMonth),sum=(a,k)=>a.reduce((s,h)=>s+h[k],0);
-  const tb=sum(cur,'buy'),tv=sum(cur,'val'),g=tv-tb,r=tb?g/tb*100:0;
+  const real=realTo(nowMonth),tb=sum(cur,'buy')-real,tv=sum(cur,'val'),g=tv-tb,r=tb?g/tb*100:0,hold=g-real;
   const prevM=months().filter(m=>m<nowMonth).pop(),prev=holdings.filter(h=>h.month===prevM);
-  const dTv=tv-sum(prev,'val'),dTb=tb-sum(prev,'buy'),dMk=dTv-dTb;
-  let usd=0;cur.forEach(h=>{if(h.currency==='달러')usd+=h.val;});const up=tv?usd/tv*100:0;
+  const dTv=tv-sum(prev,'val'),dTb=tb-(sum(prev,'buy')-(prevM?realTo(prevM):0)),dMk=dTv-dTb;
+  const inv=cur.filter(inAlloc),iv=sum(inv,'val');let usd=0;inv.forEach(h=>{if(h.currency==='달러')usd+=h.val;});const up=iv?usd/iv*100:0;
   const auto=cur.filter(h=>h.source==='auto'||h.source==='calc');
   const sg=v=>(v>=0?'+':'')+won(v),cl=v=>v>=0?'up':'down';
   $('#curMonth').textContent=mLabel(nowMonth).split('.')[1]+'월';$('#curPeriod').textContent=mPeriod(nowMonth);
   $('#sumCards').innerHTML=`<div class="sum2">
     <div class="tot">${wonFull(tv)}</div>
     <div class="say">${prevM?`지난달보다 <b class="${cl(dTv)}">${sg(dTv)}</b> — 넣은 돈 <b>${sg(dTb)}</b>, 시장 <b class="${cl(dMk)}">${sg(dMk)}</b>`:'비교할 지난달이 아직 없어요'}</div>
-    <div class="facts"><span>원금 <b>${won(tb)}</b></span><span>번 돈 <b class="${cl(g)}">${sg(g)} (${pct(r)})</b></span><span>달러 <b>${up.toFixed(0)}%</b></span><span>자동 입력 <b>${auto.length}/${cur.filter(h=>!isAdj(h)).length}행</b> · 평일 16:10</span></div>
+    <div class="facts"><span>원금 <b>${won(tb)}</b></span><span>번 돈 <b class="${cl(g)}">${sg(g)} (${pct(r)})</b></span>${real?`<span>└ 갖고 있는 것 <b class="${cl(hold)}">${sg(hold)}</b> · 매도 확정 <b class="${cl(real)}">${sg(real)}</b></span>`:''}<span>달러 <b>${up.toFixed(0)}%</b></span><span>자동 입력 <b>${auto.length}/${cur.filter(h=>!isAdj(h)).length}행</b> · 평일 16:10</span></div>
   </div>`;
 }
 function niceStep(m){const raw=m/6,p=Math.pow(10,Math.floor(Math.log10(raw||1)));return[1,2,2.5,5,10].map(c=>c*p).find(c=>c>=raw)||10*p;}
@@ -783,12 +863,12 @@ function renderCompEC(){
 }
 function renderAllocEC(){
   const ch=ecInit('allocEC');if(!ch)return;const{g:curG,tv}=curByGubun(),sumW=cats.reduce((s,c)=>s+c.weight,0),idealG={};
-  gubuns.forEach(x=>idealG[x]=0);cats.forEach(c=>{if(idealG[c.gubun]!==undefined)idealG[c.gubun]+=c.weight;});
-  const outer=gubuns.filter(g=>curG[g]>0).map(g=>({name:g,value:curG[g],itemStyle:{color:colOf(g)}}));
-  const inner=gubuns.filter(g=>idealG[g]>0).map(g=>({name:g,value:idealG[g],itemStyle:{color:colOf(g),opacity:.4}}));
+  allocG().forEach(x=>idealG[x]=0);cats.forEach(c=>{if(idealG[c.gubun]!==undefined)idealG[c.gubun]+=c.weight;});
+  const outer=allocG().filter(g=>curG[g]>0).map(g=>({name:g,value:curG[g],itemStyle:{color:colOf(g)}}));
+  const inner=allocG().filter(g=>idealG[g]>0).map(g=>({name:g,value:idealG[g],itemStyle:{color:colOf(g),opacity:.4}}));
   ch.setOption({...ecBase(),tooltip:{...ecTip(),trigger:'item',formatter:p=>{const g=p.name,c=tv?(curG[g]||0)/tv*100:0,t=sumW?(idealG[g]||0)/sumW*100:0,df=c-t;return `<b>${g}</b><br>지금 <b>${c.toFixed(1)}%</b> · ${wonFull(curG[g]||0)}<br>목표 ${t.toFixed(1)}% <b style="color:${df>=0?cv('--accent'):cv('--red')}">(${df>=0?'+':''}${df.toFixed(1)}%p)</b>`;}},
     legend:{bottom:0,icon:'roundRect',itemWidth:10,itemHeight:10,itemGap:14,textStyle:{color:cv('--ink2'),fontFamily:cv('--num')}},
-    graphic:[{type:'text',left:'center',top:'39%',style:{text:'총자산',fill:cv('--muted'),font:`500 11px ${cv('--num')}`}},{type:'text',left:'center',top:'45%',style:{text:won(tv),fill:cv('--ink'),font:`800 16px ${cv('--num')}`}}],
+    graphic:[{type:'text',left:'center',top:'39%',style:{text:holdings.some(h=>h.month===nowMonth&&!inAlloc(h))?'투자자산':'총자산',fill:cv('--muted'),font:`500 11px ${cv('--num')}`}},{type:'text',left:'center',top:'45%',style:{text:won(tv),fill:cv('--ink'),font:`800 16px ${cv('--num')}`}}],
     series:[{name:'목표',type:'pie',radius:['31%','45%'],center:['50%','46%'],data:inner,label:{show:false},itemStyle:{borderColor:cv('--panel'),borderWidth:2},emphasis:{scale:false}},
             {name:'지금',type:'pie',radius:['53%','73%'],center:['50%','46%'],data:outer,itemStyle:{borderColor:cv('--panel'),borderWidth:3,borderRadius:6},
              label:{color:cv('--ink2'),fontFamily:cv('--num'),formatter:p=>`${p.name}\n{b|${p.percent.toFixed(0)}%}`,rich:{b:{color:cv('--ink'),fontWeight:800,fontSize:13,fontFamily:cv('--num')}}},labelLine:{length:8,length2:8,lineStyle:{color:cv('--line2')}}}]},true);
@@ -850,19 +930,19 @@ window.addCat=()=>{cats.push({name:'새 분류',gubun:gubuns[0]||'주식',weight
 window.addGubun=()=>{const n=prompt('새 구분 이름');if(n){gubuns.push(n);afterChange();}};
 window.delGubun=g=>{const used=cats.filter(c=>c.gubun===g);if(used.length){const to=prompt(`"${g}"를 쓰는 분류 ${used.length}개가 있어요. 어디로 옮길까요?\n(${gubuns.filter(x=>x!==g).join(', ')})`);if(to&&gubuns.includes(to))cats.forEach(c=>{if(c.gubun===g)c.gubun=to;});else return;}gubuns=gubuns.filter(x=>x!==g);afterChange();};
 function renderAllocAll(){
-  const sumW=cats.reduce((s,c)=>s+c.weight,0),invest=parseNum($('#investAmt').value),cur=holdings.filter(h=>h.month===nowMonth),tv=cur.reduce((s,h)=>s+h.val,0);
+  const sumW=cats.reduce((s,c)=>s+c.weight,0),invest=parseNum($('#investAmt').value),cur=holdings.filter(h=>h.month===nowMonth&&inAlloc(h)),tv=cur.reduce((s,h)=>s+h.val,0);
   cats.forEach((c,i)=>{const p=sumW?c.weight*100/sumW:0;if($('#cp'+i))$('#cp'+i).textContent=p.toFixed(1)+'%';if($('#cm'+i))$('#cm'+i).textContent=won(invest*(sumW?c.weight/sumW:0));});
-  const idealG={},curG={};gubuns.forEach(g=>{idealG[g]=0;curG[g]=0;});cats.forEach(c=>{if(idealG[c.gubun]!==undefined)idealG[c.gubun]+=c.weight;});cur.forEach(h=>{if(curG[h.gubun]!==undefined)curG[h.gubun]+=h.val;});
-  let s='';gubuns.forEach(g=>{const ideal=sumW?idealG[g]*100/sumW:0,cv=tv?curG[g]*100/tv:0,diff=cv-ideal,col=typeColor[g]||'var(--muted)',fillW=Math.min(cv,100),tgtL=Math.min(Math.max(ideal,0),100),gapPos=Math.min(Math.max((cv+ideal)/2,7),93),idealAmt=tv*ideal/100,diff2=idealAmt-curG[g];s+=`<div class="arow2"><span class="lab"><span class="dot" style="background:${col}"></span>${g}</span><div class="bigbar"><div class="tlab" style="left:${tgtL}%">목표 ${ideal.toFixed(1)}%</div><div class="fill" style="width:${fillW}%;background:${col}"><span class="cp">${cv.toFixed(1)}%</span></div><div class="tline" style="left:${tgtL}%"></div><div class="gaplab ${diff>=0?'up':'down'}" style="left:${gapPos}%">${diff>=0?'+':''}${diff.toFixed(1)}%</div></div><span class="amt2"><b style="font-weight:600;color:var(--ink)">${won(curG[g])}</b> <span style="color:var(--muted)">${won(idealAmt)}</span> <span style="color:${diff2>=0?'var(--accent2)':'var(--red)'};font-size:.73rem">(${diff2>=0?'+':''}${won(diff2)})</span></span></div>`;});
+  const idealG={},curG={};allocG().forEach(g=>{idealG[g]=0;curG[g]=0;});cats.forEach(c=>{if(idealG[c.gubun]!==undefined)idealG[c.gubun]+=c.weight;});cur.forEach(h=>{if(curG[h.gubun]!==undefined)curG[h.gubun]+=h.val;});
+  let s='';allocG().forEach(g=>{const ideal=sumW?idealG[g]*100/sumW:0,cv=tv?curG[g]*100/tv:0,diff=cv-ideal,col=typeColor[g]||'var(--muted)',fillW=Math.min(cv,100),tgtL=Math.min(Math.max(ideal,0),100),gapPos=Math.min(Math.max((cv+ideal)/2,7),93),idealAmt=tv*ideal/100,diff2=idealAmt-curG[g];s+=`<div class="arow2"><span class="lab"><span class="dot" style="background:${col}"></span>${g}</span><div class="bigbar"><div class="tlab" style="left:${tgtL}%">목표 ${ideal.toFixed(1)}%</div><div class="fill" style="width:${fillW}%;background:${col}"><span class="cp">${cv.toFixed(1)}%</span></div><div class="tline" style="left:${tgtL}%"></div><div class="gaplab ${diff>=0?'up':'down'}" style="left:${gapPos}%">${diff>=0?'+':''}${diff.toFixed(1)}%</div></div><span class="amt2"><b style="font-weight:600;color:var(--ink)">${won(curG[g])}</b> <span style="color:var(--muted)">${won(idealAmt)}</span> <span style="color:${diff2>=0?'var(--accent2)':'var(--red)'};font-size:.73rem">(${diff2>=0?'+':''}${won(diff2)})</span></span></div>`;});
   $('#allocList').innerHTML=s||'<div class="empty">구분을 추가하세요</div>';
   let krw=0,usd=0;cur.forEach(h=>{if(h.currency==='달러')usd+=h.val;else krw+=h.val;});const tot=krw+usd||1;
   $('#curBar').innerHTML=`<div style="width:${krw/tot*100}%;background:var(--gold)">${(krw/tot*100).toFixed(0)}% 원화</div><div style="width:${usd/tot*100}%;background:var(--blue)">${(usd/tot*100).toFixed(0)}% 달러</div>`;
 }
 let simDelta={};
-function curByGubun(){const cur=holdings.filter(h=>h.month===nowMonth);const g={};gubuns.forEach(x=>g[x]=0);cur.forEach(h=>{if(g[h.gubun]!==undefined)g[h.gubun]+=h.val;});return{g,tv:cur.reduce((s,h)=>s+h.val,0)};}
-function renderSim(){const{g:curG}=curByGubun();let s='';gubuns.forEach((gn,i)=>{s+=`<div class="arow2" style="grid-template-columns:52px 68px 1fr 158px"><span class="lab"><span class="dot" style="background:${typeColor[gn]||'var(--muted)'}"></span>${gn}</span><input class="siminp" type="number" value="${simDelta[gn]||''}" placeholder="±만" oninput="simSet(${i},this.value)" style="margin-top:13px;width:100%"><div class="bigbar" id="simbar${i}"></div><span class="amt2" id="simamt${i}"></span></div>`;});$('#simBody').innerHTML=s;updateSimOutputs();}
-function updateSimOutputs(){const{g:curG,tv}=curByGubun();const sumW=cats.reduce((s,c)=>s+c.weight,0),idealG={};gubuns.forEach(x=>idealG[x]=0);cats.forEach(c=>{if(idealG[c.gubun]!==undefined)idealG[c.gubun]+=c.weight;});const invest=parseNum($('#investAmt').value);let sumD=0;gubuns.forEach(gn=>sumD+=(simDelta[gn]||0));const afterTv=tv+invest+sumD*1e4;gubuns.forEach((gn,i)=>{const base=curG[gn]+invest*(sumW?idealG[gn]/sumW:0),after=base+(simDelta[gn]||0)*1e4,cp=tv?curG[gn]/tv*100:0,np=afterTv?after/afterTv*100:0,tgt=sumW?idealG[gn]/sumW*100:0,col=typeColor[gn]||'var(--muted)',lo=Math.min(cp,np),hi=Math.max(cp,np),chg=np-cp,tgtL=Math.min(Math.max(tgt,0),100),bar=$('#simbar'+i);if(bar)bar.innerHTML=`<div class="tlab" style="left:${tgtL}%">목표 ${tgt.toFixed(1)}%</div><div class="fill" style="width:${Math.min(lo,100)}%;background:${col}"><span class="cp">${np.toFixed(1)}%</span></div><div class="soft" style="left:${Math.min(lo,100)}%;width:${Math.max(Math.min(hi,100)-Math.min(lo,100),0)}%;background:${chg>=0?'var(--accent)':'var(--red)'}"></div><div class="tline" style="left:${tgtL}%"></div>${Math.abs(chg)>0.05?`<div class="gaplab ${chg>0?'up':'down'}" style="left:${Math.min(Math.max((lo+hi)/2,7),93)}%">${chg>0?'+':''}${chg.toFixed(1)}%</div>`:''}`;const idA=afterTv*tgt/100,df=idA-after,am=$('#simamt'+i);if(am)am.innerHTML=`<b style="font-weight:600;color:var(--ink)">${won(after)}</b> <span style="color:var(--muted)">${won(idA)}</span> <span style="color:${df>=0?'var(--accent2)':'var(--red)'};font-size:.72rem">(${df>=0?'+':''}${won(df)})</span>`;});const lbl=sumD===0?'투자금 비중분배 그대로':sumD>0?'순매수 우위':'순매도 우위';$('#simSum').innerHTML=`투자금 <b style="font-family:var(--num);color:var(--accent)">${won(invest)}</b> 분배 + 조정 <b style="font-family:var(--num);color:${sumD===0?'var(--accent)':'var(--gold)'}">${sumD>=0?'+':''}${sumD.toLocaleString()}만</b> · ${lbl}`;}
-window.simSet=(i,v)=>{simDelta[gubuns[i]]=parseFloat(v)||0;updateSimOutputs();};
+function curByGubun(){const cur=holdings.filter(h=>h.month===nowMonth&&inAlloc(h));const g={};allocG().forEach(x=>g[x]=0);cur.forEach(h=>{if(g[h.gubun]!==undefined)g[h.gubun]+=h.val;});return{g,tv:cur.reduce((s,h)=>s+h.val,0)};}
+function renderSim(){const{g:curG}=curByGubun();let s='';allocG().forEach((gn,i)=>{s+=`<div class="arow2" style="grid-template-columns:52px 68px 1fr 158px"><span class="lab"><span class="dot" style="background:${typeColor[gn]||'var(--muted)'}"></span>${gn}</span><input class="siminp" type="number" value="${simDelta[gn]||''}" placeholder="±만" oninput="simSet(${i},this.value)" style="margin-top:13px;width:100%"><div class="bigbar" id="simbar${i}"></div><span class="amt2" id="simamt${i}"></span></div>`;});$('#simBody').innerHTML=s;updateSimOutputs();}
+function updateSimOutputs(){const{g:curG,tv}=curByGubun();const sumW=cats.reduce((s,c)=>s+c.weight,0),idealG={};allocG().forEach(x=>idealG[x]=0);cats.forEach(c=>{if(idealG[c.gubun]!==undefined)idealG[c.gubun]+=c.weight;});const invest=parseNum($('#investAmt').value);let sumD=0;allocG().forEach(gn=>sumD+=(simDelta[gn]||0));const afterTv=tv+invest+sumD*1e4;allocG().forEach((gn,i)=>{const base=curG[gn]+invest*(sumW?idealG[gn]/sumW:0),after=base+(simDelta[gn]||0)*1e4,cp=tv?curG[gn]/tv*100:0,np=afterTv?after/afterTv*100:0,tgt=sumW?idealG[gn]/sumW*100:0,col=typeColor[gn]||'var(--muted)',lo=Math.min(cp,np),hi=Math.max(cp,np),chg=np-cp,tgtL=Math.min(Math.max(tgt,0),100),bar=$('#simbar'+i);if(bar)bar.innerHTML=`<div class="tlab" style="left:${tgtL}%">목표 ${tgt.toFixed(1)}%</div><div class="fill" style="width:${Math.min(lo,100)}%;background:${col}"><span class="cp">${np.toFixed(1)}%</span></div><div class="soft" style="left:${Math.min(lo,100)}%;width:${Math.max(Math.min(hi,100)-Math.min(lo,100),0)}%;background:${chg>=0?'var(--accent)':'var(--red)'}"></div><div class="tline" style="left:${tgtL}%"></div>${Math.abs(chg)>0.05?`<div class="gaplab ${chg>0?'up':'down'}" style="left:${Math.min(Math.max((lo+hi)/2,7),93)}%">${chg>0?'+':''}${chg.toFixed(1)}%</div>`:''}`;const idA=afterTv*tgt/100,df=idA-after,am=$('#simamt'+i);if(am)am.innerHTML=`<b style="font-weight:600;color:var(--ink)">${won(after)}</b> <span style="color:var(--muted)">${won(idA)}</span> <span style="color:${df>=0?'var(--accent2)':'var(--red)'};font-size:.72rem">(${df>=0?'+':''}${won(df)})</span>`;});const lbl=sumD===0?'투자금 비중분배 그대로':sumD>0?'순매수 우위':'순매도 우위';$('#simSum').innerHTML=`투자금 <b style="font-family:var(--num);color:var(--accent)">${won(invest)}</b> 분배 + 조정 <b style="font-family:var(--num);color:${sumD===0?'var(--accent)':'var(--gold)'}">${sumD>=0?'+':''}${sumD.toLocaleString()}만</b> · ${lbl}`;}
+window.simSet=(i,v)=>{simDelta[allocG()[i]]=parseFloat(v)||0;updateSimOutputs();};
 window.simReset=()=>{simDelta={};renderSim();};
 $('#investAmt').addEventListener('focus',e=>{const n=parseNum(e.target.value);e.target.value=n?n.toLocaleString():'';});
 $('#investAmt').addEventListener('blur',e=>{e.target.value=parseNum(e.target.value).toLocaleString();});
@@ -904,12 +984,13 @@ function renderHold(){
   const SP=sparkMap();const AL=acctLabels();const ALfor=h=>{const l=accounts.filter(a=>!a.who||a.who===h.who).map(acctLabelOf);return l.includes(h.account)?l:[h.account,...l];};let body='';
   rows.forEach(({h,gi})=>{const g=h.val-h.buy,r=h.buy?g/h.buy*100:0;
     const au=h.source==='auto',ca=h.source==='calc';
-    body+=`<tr${au?' class="autorow" title="증권사에서 자동으로 채운 값이에요. 따로 입력하지 않아도 돼요."':ca?' class="calcrow" title="매입금(원금)만 입력하면 평가금은 이자(단리)를 계산해 매일 자동으로 채워져요."':''}><td style="position:relative"><input value="${h.name}" onchange="holdings[${gi}].name=this.value;afterChange()">${au?'<span class="autobadge">자동</span>':ca?'<span class="autobadge calc">이자 자동</span>':''}</td><td><select onchange="holdings[${gi}].who=this.value;afterChange()">${opts(WHO,h.who)}</select></td><td><select onchange="holdings[${gi}].account=this.value;afterChange()">${opts(ALfor(h),h.account)}</select></td><td><select onchange="holdings[${gi}].gubun=this.value;afterChange()">${opts(gubuns,h.gubun)}</select></td><td><select onchange="holdings[${gi}].currency=this.value;afterChange()">${opts(CUR,h.currency)}</select></td><td class="r"><input class="mono money" data-i="${gi}" data-f="buy" value="${man(h.buy)}"></td><td class="r"><input class="mono money" data-i="${gi}" data-f="val" value="${man(h.val)}"></td><td class="c">${spark(SP,h,vm)}</td><td class="r mono ${g>=0?'up':'down'}">${g>=0?'+':''}${won(g)}</td><td class="r mono ${r>=0?'up':'down'}">${pct(r)}</td><td class="c"><span class="x" style="color:var(--muted);cursor:pointer" onclick="holdings.splice(${gi},1);afterChange()">✕</span></td></tr>`;});
+    body+=`<tr${au?' class="autorow" title="증권사에서 자동으로 채운 값이에요. 따로 입력하지 않아도 돼요."':ca?' class="calcrow" title="매입금(원금)만 입력하면 평가금은 이자(단리)를 계산해 매일 자동으로 채워져요."':''}><td style="position:relative"><input value="${h.name}" onchange="holdings[${gi}].name=this.value;afterChange()">${au?'<span class="autobadge">자동</span>':ca?'<span class="autobadge calc">이자 자동</span>':''}</td><td><select onchange="holdings[${gi}].who=this.value;afterChange()">${opts(WHO,h.who)}</select></td><td><select onchange="holdings[${gi}].account=this.value;afterChange()">${opts(ALfor(h),h.account)}</select></td><td><select onchange="holdings[${gi}].gubun=this.value;afterChange()">${opts(holdG(),h.gubun)}</select></td><td><select onchange="holdings[${gi}].currency=this.value;afterChange()">${opts(CUR,h.currency)}</select></td><td class="r"><input class="mono money" data-i="${gi}" data-f="buy" value="${man(h.buy)}"></td><td class="r"><input class="mono money" data-i="${gi}" data-f="val" value="${man(h.val)}"></td><td class="c">${spark(SP,h,vm)}</td><td class="r mono ${g>=0?'up':'down'}">${g>=0?'+':''}${won(g)}</td><td class="r mono ${r>=0?'up':'down'}">${pct(r)}</td><td class="c"><span class="x" style="color:var(--muted);cursor:pointer" onclick="holdings.splice(${gi},1);afterChange()">✕</span></td></tr>`;});
   $('#holdBody').innerHTML=body||`<tr><td colspan="11"><div class="empty">${anyF?'조건에 맞는 종목이 없어요':'"새 종목" 또는 "전월 복제"로 시작하세요'}</div></td></tr>`;
   $$('#holdBody .money').forEach(el=>{el.addEventListener('focus',e=>{const v=holdings[+e.target.dataset.i][e.target.dataset.f];e.target.value=v?v.toLocaleString():'';});el.addEventListener('input',e=>{const n=parseNum(e.target.value);e.target.value=n?n.toLocaleString():'';});el.addEventListener('blur',e=>{const i=+e.target.dataset.i,f=e.target.dataset.f;const nv=parseNum(e.target.value);if(nv!==holdings[i][f]&&!(holdings[i].source==='calc'&&f==='buy')){holdings[i].source='manual';holdings[i].synced_at=null;}holdings[i][f]=nv;e.target.value=man(holdings[i][f]);afterChange();});});
   const ab=q?0:adj.reduce((s,h)=>s+h.buy,0);
   const tb=rows.reduce((s,o)=>s+o.h.buy,0)+ab,tv=rows.reduce((s,o)=>s+o.h.val,0),tg=tv-tb;
   const adjRow=ab?`<tr><td colspan="5" style="color:var(--muted);font-size:12px">📌 특이사항 · 1Q→TIGER 종목변경 원가승계 보정 (매입금에서 전환 이익 제외 · 목록 숨김)</td><td class="r mono" style="color:var(--muted)">${man(ab)}</td><td colspan="4"></td></tr>`:'';
+  renderTrades();
   $('#holdFoot').innerHTML=rows.length?adjRow+`<tr><td colspan="5">${anyF?'필터 합계':'합계'} · ${rows.length}종목</td><td class="r mono">${man(tb)}</td><td class="r mono">${man(tv)}</td><td></td><td class="r mono ${tg>=0?'up':'down'}">${tg>=0?'+':''}${won(tg)}</td><td class="r mono ${tg>=0?'up':'down'}">${pct(tb?tg/tb*100:0)}</td><td></td></tr>`:'';
 }
 function fillMonthSel(){let M=months();if(!M.includes(nowMonth))M.push(nowMonth);if(extraMonth&&!M.includes(extraMonth))M.push(extraMonth);M=[...new Set(M)].sort().reverse();$('#monthSel').innerHTML=M.map(m=>`<option value="${m}" ${m===viewMonth?'selected':''}>${mLabel(m)}</option>`).join('');}
@@ -974,11 +1055,11 @@ function renderSyncInfo(){const last=holdings.map(h=>h.synced_at).filter(Boolean
 const DRIFT=5; // 목표 비중에서 이만큼(%p) 넘게 벗어나면 경고
 const sumBy=(arr,k)=>arr.reduce((s,h)=>s+h[k],0);
 const lastMonth=()=>{const M=months().filter(m=>m<=nowMonth);return M[M.length-1]||null;};
-function targetW(){const sumW=cats.reduce((s,c)=>s+c.weight,0),w={};gubuns.forEach(g=>w[g]=0);cats.forEach(c=>{if(w[c.gubun]!==undefined)w[c.gubun]+=c.weight;});gubuns.forEach(g=>w[g]=sumW?w[g]/sumW:0);return w;}
-function driftList(){const{g:curG,tv}=curByGubun(),w=targetW();if(!tv)return[];return gubuns.map(g=>({g,cur:curG[g]/tv*100,tgt:w[g]*100})).map(x=>({...x,d:x.cur-x.tgt}));}
+function targetW(){const sumW=cats.reduce((s,c)=>s+c.weight,0),w={};allocG().forEach(g=>w[g]=0);cats.forEach(c=>{if(w[c.gubun]!==undefined)w[c.gubun]+=c.weight;});allocG().forEach(g=>w[g]=sumW?w[g]/sumW:0);return w;}
+function driftList(){const{g:curG,tv}=curByGubun(),w=targetW();if(!tv)return[];return allocG().map(g=>({g,cur:curG[g]/tv*100,tgt:w[g]*100})).map(x=>({...x,d:x.cur-x.tgt}));}
 // 새 돈만으로: 모자란 종류부터 채우고, 남으면 목표 비중대로
-function rebalPlan(invest){const{g:curG,tv}=curByGubun(),w=targetW(),after=tv+invest;const need={};let S=0;gubuns.forEach(g=>{need[g]=Math.max(0,after*w[g]-curG[g]);S+=need[g];});
-  return gubuns.map(g=>{const put=S>=invest?(S?need[g]*invest/S:0):need[g]+(invest-S)*w[g];return{g,cur:tv?curG[g]/tv*100:0,tgt:w[g]*100,put,aft:after?(curG[g]+put)/after*100:0};});}
+function rebalPlan(invest){const{g:curG,tv}=curByGubun(),w=targetW(),after=tv+invest;const need={};let S=0;allocG().forEach(g=>{need[g]=Math.max(0,after*w[g]-curG[g]);S+=need[g];});
+  return allocG().map(g=>{const put=S>=invest?(S?need[g]*invest/S:0):need[g]+(invest-S)*w[g];return{g,cur:tv?curG[g]/tv*100:0,tgt:w[g]*100,put,aft:after?(curG[g]+put)/after*100:0};});}
 function avgDeposit(n){const d=buildMonthly().filter(x=>x.m<=nowMonth).slice(-(n+1));if(d.length<2)return 0;const v=[];for(let i=1;i<d.length;i++)v.push(d[i].buy-d[i-1].buy);return Math.max(0,v.reduce((a,b)=>a+b,0)/v.length);}
 
 function renderDrift(){const bar=$('#driftBar');if(!bar)return;const off=driftList().filter(x=>Math.abs(x.d)>DRIFT);
@@ -1035,7 +1116,7 @@ function renderLimits(){const box=$('#limBox');if(!box)return;const cm=lastMonth
   const Y=nowMonth.slice(0,4),M=months(),prevY=M.filter(m=>m<Y+'-01').pop(),firstY=M.find(m=>m.startsWith(Y)),baseM=prevY||firstY,partial=!prevY;
   const dl=Math.ceil((Date.UTC(+Y,11,31)-Date.now())/864e5);
   let rows='';WHO.forEach(w=>LIMITS.forEach(L=>{const hs=m=>holdings.filter(h=>h.month===m&&h.who===w&&L.re.test(h.account||''));const now=hs(cm);if(!now.length&&!hs(baseM).length)return;
-    const paid=Math.max(0,sumBy(now,'buy')-sumBy(hs(baseM),'buy')),r=Math.min(paid/L.cap*100,100),rest=Math.max(L.cap-paid,0),col=r>=100?'var(--accent)':L.k==='PEN'?'var(--purple)':'var(--blue)';
+    const rl=trades.filter(t=>t.kind==='sell'&&t.who===w&&L.re.test(t.account)&&t.month>baseM&&t.month<=cm).reduce((s,t)=>s+t.got-t.cost,0),paid=Math.max(0,sumBy(now,'buy')-rl-sumBy(hs(baseM),'buy')),r=Math.min(paid/L.cap*100,100),rest=Math.max(L.cap-paid,0),col=r>=100?'var(--accent)':L.k==='PEN'?'var(--purple)':'var(--blue)';
     rows+=`<div class="limrow"><div class="who">${w}<small>${L.lab}</small></div><div class="lb"><div style="width:${r}%;background:${col}"></div></div><div class="lt">${won(paid)} / ${won(L.cap)} · ${rest>0?`남은 <b style="color:var(--ink)">${won(rest)}</b>`:'<b style="color:var(--accent)">다 채움</b>'}</div></div>`;}));
   box.innerHTML=(rows||'<div class="empty">ISA·IRP·연금 계좌가 보유내역에 없어요</div>')+`<div style="font-size:.72rem;color:var(--muted);margin-top:8px">${partial?`기록이 ${mLabel(baseM)}부터라 그 전 납입은 빠져 있어요 · `:''}매입금 증가로 추정 · 올해 남은 ${dl}일</div>`;}
 
@@ -1043,7 +1124,7 @@ function renderTop5(){try{renderDrift();renderWaterfall();renderFlow();renderGoa
 function setHideBtn(){const b=$('#hideBtn');if(b)b.textContent=HIDE?'금액 보이기':'금액 숨기기';}
 window.toggleHide=()=>{HIDE=!HIDE;try{localStorage.setItem('hideAmt',HIDE?'1':'0');}catch(e){}setHideBtn();if(loaded){renderAll();renderRetire();}};
 setHideBtn();
-function renderAll(){renderSyncInfo();fillMonthSel();renderCards();renderBar();renderCompEC();renderAllocEC();renderCmpChips();renderCmp();renderCats();renderAllocAll();renderSim();renderHold();renderMaster();renderLog();fillYearSelects();renderTop5();}
+function renderAll(){renderSyncInfo();renderSellDash();fillMonthSel();renderCards();renderBar();renderCompEC();renderAllocEC();renderCmpChips();renderCmp();renderCats();renderAllocAll();renderSim();renderHold();renderMaster();renderLog();fillYearSelects();renderTop5();}
 function afterChange(){renderAll();renderRetire();persist();}
 
 /* ---- theme ---- */
